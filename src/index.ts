@@ -12,6 +12,11 @@ import { promisify } from 'util';
 
 const execAsync = promisify(exec);
 
+// Detect platform and set appropriate command
+const platform = process.platform;
+const isMacOS = platform === 'darwin';
+const isLinux = platform === 'linux';
+
 class SayServer {
   private server: Server;
 
@@ -43,7 +48,7 @@ class SayServer {
       tools: [
         {
           name: 'speak',
-          description: 'Use macOS text-to-speech to speak text aloud',
+          description: 'Use text-to-speech to speak text aloud',
           inputSchema: {
             type: 'object',
             properties: {
@@ -53,12 +58,12 @@ class SayServer {
               },
               voice: {
                 type: 'string',
-                description: 'Voice to use (e.g., "Alex", "Victoria", "Daniel")',
-                default: 'Alex',
+                description: 'Voice to use (e.g., "Alex", "Victoria", "Daniel" on macOS; "en", "en-us", "en-gb" on Linux)',
+                default: isMacOS ? 'Alex' : 'en',
               },
               rate: {
                 type: 'number',
-                description: 'Speaking rate (words per minute)',
+                description: 'Speaking rate (words per minute on macOS, or rate multiplier on Linux)',
                 minimum: 1,
                 maximum: 500,
                 default: 175,
@@ -86,7 +91,7 @@ class SayServer {
     this.server.setRequestHandler(CallToolRequestSchema, async (request) => {
       switch (request.params.name) {
         case 'speak': {
-          const { text, voice = 'Alex', rate = 175, background = false } = request.params.arguments as {
+          const { text, voice = isMacOS ? 'Alex' : 'en', rate = 175, background = false } = request.params.arguments as {
             text: string;
             voice?: string;
             rate?: number;
@@ -94,7 +99,20 @@ class SayServer {
           };
 
           try {
-            await execAsync(`say -v "${voice}" -r ${rate} "${text.replace(/"/g, '\"')}"${background ? ' &' : ''}`);
+            if (isMacOS) {
+              // macOS: use say command
+              await execAsync(`say -v "${voice}" -r ${rate} "${text.replace(/"/g, '\\"')}"${background ? ' &' : ''}`);
+            } else if (isLinux) {
+              // Linux: use espeak command
+              // Convert rate from words per minute to espeak rate (default 175 wpm ≈ 150 espeak rate)
+              const espeakRate = Math.round(rate * 0.85);
+              await execAsync(`espeak -v "${voice}" -s ${espeakRate} "${text.replace(/"/g, '\\"')}"${background ? ' &' : ''}`);
+            } else {
+              throw new McpError(
+                ErrorCode.InternalError,
+                `Unsupported platform: ${platform}. This server only supports macOS and Linux.`
+              );
+            }
             return {
               content: [
                 {
@@ -113,7 +131,17 @@ class SayServer {
 
         case 'list_voices': {
           try {
-            const { stdout } = await execAsync('say -v "?"');
+            let stdout: string;
+            if (isMacOS) {
+              stdout = (await execAsync('say -v "?"')).stdout;
+            } else if (isLinux) {
+              stdout = (await execAsync('espeak --voices')).stdout;
+            } else {
+              throw new McpError(
+                ErrorCode.InternalError,
+                `Unsupported platform: ${platform}. This server only supports macOS and Linux.`
+              );
+            }
             return {
               content: [
                 {
